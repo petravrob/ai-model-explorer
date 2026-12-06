@@ -5,6 +5,57 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="preconnect" href="https://ai-modely-api.onrender.com" crossorigin />
     <link rel="dns-prefetch" href="https://ai-modely-api.onrender.com" />
+
+    <script>
+        // Spustí načtení výchozího výpisu modelů ve stejnou chvíli, kdy se stahuje
+        // aplikační kód, aby nový návštěvník viděl modely hned po spuštění Reactu.
+        (function () {
+            if (window.location.pathname !== "/" || window.location.search) {
+                return;
+            }
+
+            var storedLanguage = null;
+            try { storedLanguage = window.localStorage.getItem("i18nextLng"); } catch (error) {}
+
+            var rawLanguage = String(storedLanguage || window.navigator.language || "en").toLowerCase();
+            var base = rawLanguage.split("-")[0];
+            var language = base === "cs" || base === "sk" ? "cs" : "en";
+
+            var limit = 24;
+            var params = new URLSearchParams();
+            params.set("sort", "popularity");
+            params.set("tab", "all");
+            params.set("offset", "0");
+            params.set("limit", String(limit));
+            params.set("lang", language);
+
+            window.__AI_MODELS_PREFETCH__ = {
+                sort: "popularity",
+                tab: "all",
+                limit: limit,
+                lang: language,
+                promise: fetch("https://ai-modely-api.onrender.com/api/models?" + params.toString())
+                    .then(function (response) { return response.json(); })
+                    .then(function (body) {
+                        if (!body || body.status !== "ok" || !Array.isArray(body.data)) {
+                            return null;
+                        }
+
+                        return {
+                            models: body.data,
+                            hasMore: body.meta && body.meta.hasMore === true,
+                            nextCursor: body.meta && typeof body.meta.nextCursor === "string" ? body.meta.nextCursor : null,
+                            nextOffset: body.meta && typeof body.meta.nextOffset === "number" ? body.meta.nextOffset : limit
+                        };
+                    })
+                    .catch(function () {
+                        // Přednačtení se nepovedlo - aplikace si data stáhne obvyklou cestou.
+                        return null;
+                    })
+            };
+        })();
+    </script>
+
     <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
     <link rel="apple-touch-icon" href="/logo192.png" />

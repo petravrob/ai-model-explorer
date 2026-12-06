@@ -52,6 +52,83 @@ const buildFiltersQuery = (filters: ModelFilters): string => {
     return query ? `?${query}` : "";
 };
 
+/** Metadata přednačtení zapsaná skriptem v index.html. */
+interface PrefetchedModelsHeader {
+    lang: string;
+    sort: string;
+    tab: string;
+    limit: number;
+    // Slib s výsledkem - čeká se na něj, aby se nespustil duplicitní dotaz
+    promise: Promise<PrefetchedModelsPayload | null>;
+}
+
+/** Výpis přednačtený skriptem v index.html. */
+interface PrefetchedModelsPayload {
+    models: AIModel[];
+    hasMore: boolean;
+    nextCursor: string | null;
+    nextOffset: number;
+}
+
+declare global {
+    interface Window {
+        __AI_MODELS_PREFETCH__?: PrefetchedModelsHeader | null;
+    }
+}
+
+/**
+ * Vrátí výpis přednačtený skriptem v index.html, když přesně odpovídá právě
+ * požadovanému výchozímu dotazu (žádné filtry, výchozí řazení a štítek, první stránka).
+ * Přednačtení běží souběžně se stahováním aplikačního kódu, takže se první
+ * vykreslení modelů nemusí zdržovat dalším čekáním na API.
+ */
+const takePrefetchedModels = async (
+    filters: ModelFilters | undefined,
+    sort: ModelSortKey | undefined,
+    tab: ModelTabKey | undefined,
+    paging: ModelsPaging,
+    language: string
+): Promise<ModelsPage | null> => {
+    const pending = window.__AI_MODELS_PREFETCH__;
+
+    if (!pending) {
+        return null;
+    }
+
+    const hasActiveFilters = filters
+        ? Object.values(filters).some((values) => values.length > 0)
+        : false;
+
+    const matches =
+        !hasActiveFilters &&
+        (sort ?? "popularity") === pending.sort &&
+        (tab ?? "all") === pending.tab &&
+        !paging.cursor &&
+        (paging.offset ?? 0) === 0 &&
+        (paging.limit ?? MODELS_PER_PAGE) === pending.limit &&
+        language === pending.lang;
+
+    if (!matches) {
+        return null;
+    }
+
+    // Přednačtený výsledek se použije jen jednou, další dotazy jdou na server
+    window.__AI_MODELS_PREFETCH__ = null;
+
+    const prefetched = await pending.promise;
+
+    if (!prefetched) {
+        return null;
+    }
+
+    return {
+        models: prefetched.models,
+        hasMore: prefetched.hasMore,
+        nextCursor: prefetched.nextCursor,
+        nextOffset: prefetched.nextOffset,
+    };
+};
+
 /** Načte stránku modelů podle filtrů, štítku a řazení. */
 export const getModels = async (
     filters?: ModelFilters,
@@ -60,6 +137,12 @@ export const getModels = async (
     paging: ModelsPaging = {},
     signal?: AbortSignal
 ): Promise<ModelsPage> => {
+
+    const prefetched = await takePrefetchedModels(filters, sort, tab, paging, getCurrentLanguage());
+
+    if (prefetched) {
+        return prefetched;
+    }
 
     const params = filters ? new URLSearchParams(buildFiltersQuery(filters).slice(1)) : new URLSearchParams();
 

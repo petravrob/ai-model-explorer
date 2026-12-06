@@ -2,7 +2,7 @@
     "header": {
         "version": "Verze: {{version}}",
         "title": "AI model explorer",
-        "subtitleMain": "Prohlížení AI modelů",
+        "subtitleMain": "Katalog AI modelů",
         "subtitleSource": "z <logo /> Hugging Face",
         "searchToggle": "Vyhledávání",
         "showFilters": "Zobrazit filtry",
