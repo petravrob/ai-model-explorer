@@ -1,22 +1,28 @@
 /**
- * Denní plánovač doplňování chybějících textů.
+ * Plánovač automatického doplňování obsahu a importu modelů.
  *
- * Bez nutnosti ručního spouštění npm run generate:content pravidelně (standardně
- * jednou denně) zařadí do fronty všechny modely, kterým chybí popisek nebo přehledy.
- * Zpracování už zajistí zpracovatel fronty, který server spouští při startu - plánovač
- * tedy jen doplní frontu a dál na nic nečeká.
+ * Několikrát denně (CONTENT_SCHEDULE_INTERVAL_MINUTES, výchozí 4 h) zařadí do fronty
+ * všechny modely, kterým chybí popisek nebo přehledy - bez ohledu na to, jestli má někdo
+ * otevřenou stránku. Zpracování řeší zpracovatel fronty, který server spouští při startu.
+ * Hromadné úlohy mají denní strop (CONTENT_BULK_DAILY_LIMIT), takže zbytek kvóty
+ * poskytovatelů zůstává pro modely, které si uživatel právě prohlíží.
  *
- * Hned po startu (typicky probuzení hostingu) se spustí první doplnění, aby se
- * neztratil čas, kdy byl server uspaný. Další běhy pak následují denně v nastavený
- * čas (CONTENT_SCHEDULE_HOUR:CONTENT_SCHEDULE_MINUTE v čase serveru).
+ * Navíc (nejvýš jednou za CONTENT_IMPORT_INTERVAL_MINUTES) spustí import modelů všech úloh
+ * bez avatarů, aby se katalog plnil i pro filtry, které zatím nikdo neotevřel.
  */
+
+const path = require("node:path");
+const { spawn } = require("node:child_process");
 
 const {
     SUMMARY_ENABLED,
     CONTENT_SCHEDULE_ENABLED,
-    CONTENT_SCHEDULE_HOUR,
-    CONTENT_SCHEDULE_MINUTE,
     CONTENT_SCHEDULE_STARTUP_DELAY_MS,
+    CONTENT_SCHEDULE_INTERVAL_MINUTES,
+    CONTENT_BULK_DAILY_LIMIT,
+    CONTENT_IMPORT_ENABLED,
+    CONTENT_IMPORT_INTERVAL_MINUTES,
+    CONTENT_IMPORT_PER_TASK,
 } = require("../config/env");
 const { enqueueMissingContent } = require("./contentBackfill");
 
@@ -38,35 +44,49 @@ async function runBackfill() {
     }
 }
 
-/** Kolik milisekund zbývá do příštího výskytu zadaného času. */
-function msUntil(hour, minute) {
-    const now = new Date();
-    const target = new Date(now);
+// Kdy naposledy proběhl automatický import modelů (0 = ještě nikdy)
+let lastImportAt = 0;
 
-    target.setHours(hour, minute, 0, 0);
-
-    if (target.getTime() <= now.getTime()) {
-        target.setDate(target.getDate() + 1);
+/** Spustí import modelů všech úloh v samostatném procesu (bez avatarů - rychle a nenáročně). */
+function runImport() {
+    if (!CONTENT_IMPORT_ENABLED) {
+        return;
     }
 
-    return target.getTime() - now.getTime();
+    if (Date.now() - lastImportAt < CONTENT_IMPORT_INTERVAL_MINUTES * 60 * 1000) {
+        return;
+    }
+
+    lastImportAt = Date.now();
+
+    const projectDir = path.join(__dirname, "..");
+    const scriptPath = path.join(projectDir, "scripts", "importModels.js");
+
+    const child = spawn(
+        process.execPath,
+        [scriptPath, "--skip-avatars", `--per-task=${CONTENT_IMPORT_PER_TASK}`],
+        { cwd: projectDir, stdio: "ignore" }
+    );
+
+    child.on("error", (error) => console.error("Automatický import modelů selhal:", error.message));
+    child.on("exit", (code) => {
+        if (code === 0) {
+            console.log("Automatický import modelů všech úloh je hotový.");
+        } else {
+            console.error(`Automatický import modelů skončil s kódem ${code}.`);
+        }
+    });
 }
 
-let nextRunTimer = null;
-
-/** Naplánuje další denní běh, po každém běhu se naplánuje znovu. */
-function scheduleNextRun() {
-    const delay = msUntil(CONTENT_SCHEDULE_HOUR, CONTENT_SCHEDULE_MINUTE);
-
-    nextRunTimer = setTimeout(() => {
-        runBackfill().finally(scheduleNextRun);
-    }, delay);
-
-    // Neudržuje proces při životě jen kvůli plánovači
-    nextRunTimer.unref();
+/** Jeden cyklus: případný import (nejvýš jednou za den) + doplnění chybějících textů. */
+async function runCycle() {
+    runImport();
+    await runBackfill();
 }
 
-/** Spustí denní plánovač doplňování (neblokuje). */
+let intervalTimer = null;
+
+/** Spustí plánovač doplňování a importu (neblokuje). */
 function startContentScheduler() {
     if (!CONTENT_SCHEDULE_ENABLED) {
         console.log("Automatické doplňování textů je vypnuté (CONTENT_SCHEDULE_ENABLED=false).");
@@ -80,21 +100,24 @@ function startContentScheduler() {
         return;
     }
 
-    // První doplnění krátce po startu - hostingu, který se uspává, se tak
-    // žádný chybějící obsah neztratí ani mezi denními běhy.
+    // První cyklus krátce po startu - hostingu, který se uspává, se tak žádný chybějící
+    // obsah neztratí ani mezi pravidelnými běhy.
     const startupTimer = setTimeout(() => {
-        runBackfill();
+        void runCycle();
     }, CONTENT_SCHEDULE_STARTUP_DELAY_MS);
 
     startupTimer.unref();
 
-    scheduleNextRun();
+    intervalTimer = setInterval(() => {
+        void runCycle();
+    }, CONTENT_SCHEDULE_INTERVAL_MINUTES * 60 * 1000);
 
-    const pad = (value) => String(value).padStart(2, "0");
+    // Neudržuje proces při životě jen kvůli plánovači
+    intervalTimer.unref();
 
     console.log(
-        `Automatické doplňování textů běží ` +
-        `(denně v ${pad(CONTENT_SCHEDULE_HOUR)}:${pad(CONTENT_SCHEDULE_MINUTE)} čase serveru).`
+        `Automatické doplňování běží každých ${CONTENT_SCHEDULE_INTERVAL_MINUTES} min ` +
+        `(import ${CONTENT_IMPORT_ENABLED ? "zapnut" : "vypnut"}, denní limit hromadných úloh ${CONTENT_BULK_DAILY_LIMIT}).`
     );
 }
 

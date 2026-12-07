@@ -112,6 +112,12 @@
     -webkit-line-clamp: 5;
 }
 
+/* Neutrální text u modelu, jehož popisek se teprve připravuje (před kostrou) */
+.model-list__summary--pending {
+    color: var(--text-subtle);
+    font-style: italic;
+}
+
 /* Kostra popisku, který se teprve generuje (stejný prostor jako hotový text) */
 .model-list__summary--placeholder {
     display: flex;

@@ -112,6 +112,51 @@ const readPageParam = (value, fallback, min, max) => {
         : fallback;
 };
 
+// Krátká paměťová cache hotových odpovědí výpisu. Opakované přepínání filtrů
+// (a návrat na dřívější kombinaci) se tím obejde bez dotazu do databáze i Hugging Face.
+const RESPONSE_CACHE_TTL_MS = 120_000;
+const RESPONSE_CACHE_LIMIT = 100;
+const responseCache = new Map();
+
+/** Klíč cache z parametrů dotazu (pořadí hodnot filtrů výsledek nemění, proto se řadí). */
+const buildResponseCacheKey = (query) =>
+    Object.keys(query)
+        .sort()
+        .map((key) => {
+            const value = query[key];
+            const values = Array.isArray(value) ? [...value].sort() : [value];
+
+            return `${key}=${values.join(",")}`;
+        })
+        .join("&");
+
+/** Uložená odpověď, pokud je ještě čerstvá. */
+const readResponseCache = (key) => {
+
+    const entry = responseCache.get(key);
+
+    if (!entry) {
+        return null;
+    }
+
+    if (Date.now() - entry.savedAt > RESPONSE_CACHE_TTL_MS) {
+        responseCache.delete(key);
+        return null;
+    }
+
+    return entry.body;
+};
+
+/** Uloží odpověď pro další stejný dotaz (nejstarší záznam se při přeplnění zahodí). */
+const writeResponseCache = (key, body) => {
+
+    if (responseCache.size >= RESPONSE_CACHE_LIMIT) {
+        responseCache.delete(responseCache.keys().next().value);
+    }
+
+    responseCache.set(key, { savedAt: Date.now(), body });
+};
+
 // Kolik kombinací zvolených filtrů se maximálně pošle na Hugging Face. Hodnoty v každé
 // kategorii se načítají zvlášť, takže při velkém výběru by požadavků rychle přibývalo.
 const MAX_FILTER_QUERIES = 12;
@@ -298,6 +343,27 @@ const fetchStoredModels = async (query, poolSort, sort, pageLimit, pageOffset) =
 // Kolik částí se maximálně stáhne, aby se stránka doplnila modely, které v databází ještě nejsou
 const LIVE_FILL_ROUNDS = 4;
 
+// Časový strop pro doplňování z Hugging Face. Když síť nestíhá, stránka se vrátí s tím,
+// co je hotové (zbytek doleze tlačítkem "Načíst další"), aby filtrování nečekalo sekundy.
+const LIVE_FILL_BUDGET_MS = 1500;
+
+/** Počká na slib nejdéle `ms`; při překročení vrátí null (a případnou chybu slibu spolkne). */
+const withTimeout = (promise, ms) =>
+    new Promise((resolve) => {
+
+        const timer = setTimeout(() => resolve(null), ms);
+
+        promise
+            .then((value) => {
+                clearTimeout(timer);
+                resolve(value);
+            })
+            .catch(() => {
+                clearTimeout(timer);
+                resolve(null);
+            });
+    });
+
 /**
  * Doplní stránku modely, které v databází pro zvolené filtry ještě nejsou (živě z Hugging Face).
  * Už uložené modely se přeskočí, aby se stejné modely neopakovaly při dalším načtení stránky.
@@ -309,13 +375,33 @@ const fetchLiveModels = async (queries, storedQuery, poolSort, sort, count, lang
     const models = [];
     const seenModelIds = new Set();
 
+    // Doplňování doběhne nejvýš do tohoto času; pak se vrátí, co je hotové
+    const deadline = Date.now() + LIVE_FILL_BUDGET_MS;
+
     let skip = startSkip;
     let cursor = startCursor;
     let hasMore = false;
 
     for (let round = 0; round < LIVE_FILL_ROUNDS && models.length < count; round++) {
 
-        const page = await fetchFilteredPage(queries, poolSort, sort, count - models.length, languages, { skip, cursor });
+        const remaining = deadline - Date.now();
+
+        // Čas vypršel - zbytek se doplní až při "Načíst další"
+        if (remaining <= 0) {
+            hasMore = true;
+            break;
+        }
+
+        const page = await withTimeout(
+            fetchFilteredPage(queries, poolSort, sort, count - models.length, languages, { skip, cursor }),
+            remaining
+        );
+
+        // Hugging Face nestihla odpovědět včas - nečeká se dál, zbytek doleze příště
+        if (!page) {
+            hasMore = true;
+            break;
+        }
 
         hasMore = page.hasMore;
         cursor = page.nextCursor;
@@ -349,6 +435,14 @@ const getModels = async (req, res) => {
     const language = readLanguage(req);
 
     try {
+        // Stejný dotaz se krátce vrátí z paměti, takže přepínání filtrů tam a zpět je okamžité
+        const cacheKey = buildResponseCacheKey(req.query);
+        const cachedResponse = readResponseCache(cacheKey);
+
+        if (cachedResponse) {
+            return res.status(200).json(cachedResponse);
+        }
+
         const { sort, tab } = req.query;
         const tasks = toArrayParam(req.query.tasks);
         const languages = toArrayParam(req.query.languages);
@@ -396,14 +490,16 @@ const getModels = async (req, res) => {
         // Uložené modely mají popisky i avatary, takže se pro ně nic negeneruje a
         // nečeká se na Hugging Face. Chybějící modely se doplní živě z Hugging Face
         const storedQuery = buildStoredQuery({ tasks, languages, libraries, licenses, authors, parameterRanges });
-        const storedTotal = await AIModel.countDocuments(storedQuery);
         const storedModels = await fetchStoredModels(storedQuery, poolSort, sort, pageLimit, pageOffset);
 
         // Kolik modelů ještě chybí doplnit do stránky
         const missingCount = pageLimit - storedModels.length;
 
-        // Živě se naváže tam, kde se skončilo
-        const liveSkip = Math.max(0, pageOffset - storedTotal);
+        // Živě se naváže tam, kde se skončilo. U první stránky je posun vždy 0,
+        // takže se drahý počet uložených modelů (countDocuments) vůbec nepočítá.
+        const liveSkip = pageOffset > 0 && missingCount > 0
+            ? Math.max(0, pageOffset - await AIModel.countDocuments(storedQuery))
+            : 0;
 
         const livePage = missingCount > 0
             ? await fetchLiveModels(
@@ -435,7 +531,7 @@ const getModels = async (req, res) => {
         // Modely z databáze i z živého výpisu se sloučí a stránka se seřadí podle zvoleného řazení
         const pageModels = sortMergedModels([...storedModels, ...liveModels], sort);
 
-        return res.status(200).json({
+        const responseBody = {
             status: "ok",
             data: pageModels.map((model) => toApiModel(model, language)),
             meta: {
@@ -445,7 +541,11 @@ const getModels = async (req, res) => {
                 nextOffset: pageOffset + storedModels.length + livePage.consumed,
                 nextCursor: livePage.nextCursor ?? null,
             },
-        });
+        };
+
+        writeResponseCache(cacheKey, responseBody);
+
+        return res.status(200).json(responseBody);
     } catch (error) {
         console.error("Fetching models failed:", error);
 

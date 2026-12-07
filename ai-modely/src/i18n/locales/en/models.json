@@ -105,7 +105,6 @@
             "options": {
                 "text-to-video": "generation",
                 "image-to-video": "generation",
-                "video-text-to-text": "analysis",
                 "video-classification": "recognition",
                 "video-to-video": "editing"
             },
@@ -282,7 +281,8 @@
         "createDescriptions": "Failed to generate the descriptions."
     },
     "summary": {
-        "fallback": "An AI model available through Hugging Face."
+        "fallback": "An AI model available through Hugging Face.",
+        "pending": "Description is being prepared…"
     },
     "highlights": {
         "handlesOnly": "Handles {{modalities}}.",

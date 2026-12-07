@@ -40,18 +40,23 @@ const FUSE_OPTIONS: IFuseOptions<AIModel> = {
     minMatchCharLength: 2,
 };
 
-// Zpoždění načtení po změně filtrů, aby se rychlé po sobě jdoucí změny sloučily do jednoho požadavku
-const FILTERS_FETCH_DELAY_MS = 400;
+// Zpoždění načtení po změně filtrů, aby se rychlé po sobě jdoucí změny sloučily do jednoho požadavku.
+// Kratší hodnota zrychluje reakci na kliknutí, změny se přesto sloučí.
+const FILTERS_FETCH_DELAY_MS = 200;
+
+// Spinner při změně filtrů se ukáže až po této době - rychlé načtení (cache/DB) proběhne bez bliknutí
+const FILTERS_LOADING_DELAY_MS = 250;
 
 // Kolik popisků se vyžádá najednou (server je jen přečte a chybějící zařadí do fronty)
 const DESCRIPTIONS_PER_LOAD = 8;
 
 // Popisky se na serveru generují na pozadí, takže první odpověď bývá prázdná.
-// Než karta místo kostry ukáže zástupný text, zkusí se popisek ještě tolikrát znovu.
-const MAX_DESCRIPTION_ATTEMPTS = 24;
+// Než karta místo kostry ukáže neutrální text, zkusí se popisek jen krátce znovu -
+// aby karty neblikaly jako "načítání" příliš dlouho.
+const MAX_DESCRIPTION_ATTEMPTS = 4;
 
 // Pauza před dalším pokusem o popisky (generování na serveru chvíli trvá)
-const DESCRIPTION_RETRY_DELAY_MS = 5000;
+const DESCRIPTION_RETRY_DELAY_MS = 3000;
 
 /** Načte stránky, dokud jich není aspoň targetCount (obnova po návratu z detailu). */
 const loadModelsUpTo = async (
@@ -269,14 +274,36 @@ function useModelBrowser() {
         nextPageRef.current = { cursor: null, offset: 0 };
         setLoadMoreError(null);
 
-        // Staré modely zůstanou vidět, dokud nedorazí nové (obnova z paměti běží bez animace)
-        if (!isSilentRefreshRef.current) {
+        // Při změně filtrů se nejdřív hned ukáže dříve načtený výpis pro stejnou kombinaci,
+        // takže se na výsledek nemusí čekat. Obnova na pozadí ho pak případně doplní.
+        if (!isInitialFetch) {
+            const cachedModels = readCachedModels(modelsCacheKey);
+
+            if (cachedModels) {
+                shownModelsRef.current = cachedModels;
+                setAllModels(cachedModels);
+                setHasLoaded(true);
+                isSilentRefreshRef.current = true;
+            }
+        }
+
+        // Staré modely zůstanou vidět, dokud nedorazí nové. U úvodního načtení se animace
+        // ukáže hned, u změny filtrů až když odpověď trvá déle - rychlé načtení (cache/DB)
+        // tak proběhne bez bliknutí spinneru a působí okamžitě.
+        let loadingTimer: ReturnType<typeof setTimeout> | null = null;
+
+        if (!isSilentRefreshRef.current && isInitialFetch) {
             setLoading(true);
         }
 
         setError(null);
 
         const loadModels = async (): Promise<void> => {
+
+            // U změny filtrů se spinner zapne až po krátké prodlevě (rychlá odpověď ho nestihne)
+            if (!isSilentRefreshRef.current && !isInitialFetch) {
+                loadingTimer = setTimeout(() => setLoading(true), FILTERS_LOADING_DELAY_MS);
+            }
 
             try {
 
@@ -362,6 +389,10 @@ function useModelBrowser() {
 
             } finally {
 
+                if (loadingTimer) {
+                    clearTimeout(loadingTimer);
+                }
+
                 if (controller.signal.aborted || requestId !== latestRequestIdRef.current) {
                     return;
                 }
@@ -385,6 +416,10 @@ function useModelBrowser() {
         return () => {
             controller.abort();
             clearTimeout(timeoutId);
+
+            if (loadingTimer) {
+                clearTimeout(loadingTimer);
+            }
         };
 
     }, [filters, sort, tab, modelsCacheKey]);

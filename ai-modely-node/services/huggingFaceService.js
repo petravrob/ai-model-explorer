@@ -1,17 +1,73 @@
+const dns = require("dns");
+
 const { HUGGINGFACE_API_KEY } = require("../config/env");
+
+// Hugging Face je dual-stack a na některých sítích je IPv6 cesta rozbitá (TLS handshake
+// se resetuje). Preferencí IPv4 se dotazy na Hugging Face spolehlivě připojí.
+// Platí pro celý proces (server i importní skripty, které tenhle modul načítají).
+dns.setDefaultResultOrder("ipv4first");
 
 const HF_MODELS_API_URL = "https://huggingface.co/api/models";
 
 // Základní adresa Hugging Face (stránky autorů pro avatary)
 const HF_BASE_URL = "https://huggingface.co";
 
-// Úlohy (pipeline tagy), na které se import soustředí
-const DEFAULT_TASKS = [
+// Všechny úlohy (pipeline tagy), které nabízí filtr. Import i předgenerování tím pokryje
+// celý katalog filtrů, ne jen vybranou podmnožinu.
+const ALL_TASKS = [
+    // Text
     "text-generation",
+    "text-classification",
+    "question-answering",
+    "translation",
+    "summarization",
+    "token-classification",
+    // Obrázky
     "text-to-image",
-    "image-text-to-text",
-    "text-to-speech",
+    "image-classification",
+    "image-to-text",
+    "object-detection",
+    "image-segmentation",
+    "image-to-image",
+    "text-to-3d",
+    "image-to-3d",
+    // Zvuk a řeč
     "automatic-speech-recognition",
+    "text-to-speech",
+    "audio-classification",
+    "text-to-audio",
+    "voice-activity-detection",
+    "audio-to-audio",
+    // Video
+    "text-to-video",
+    "image-to-video",
+    "video-classification",
+    "video-to-video",
+    // Dokumenty
+    "document-question-answering",
+    "table-question-answering",
+    "visual-document-retrieval",
+    // Vyhledávání a podobnost
+    "feature-extraction",
+    "sentence-similarity",
+    "text-ranking",
+    "image-feature-extraction",
+    // Multimodální
+    "image-text-to-text",
+    "visual-question-answering",
+    "image-text-to-image",
+    "image-text-to-video",
+    "video-text-to-text",
+    "any-to-any",
+    // Data a predikce
+    "time-series-forecasting",
+    "tabular-classification",
+    "tabular-regression",
+    // Robotika
+    "reinforcement-learning",
+    "robotics",
+    // Ostatní
+    "graph-ml",
 ];
 
 // Kolik nejpopulárnějších modelů (podle počtu stažení) se načte pro každou úlohu
@@ -50,6 +106,9 @@ const PARAMETER_RANGES = {
 
 // Kolik modelů se načte pro seřazený výpis
 const DEFAULT_SORT_LIMIT = 100;
+
+// Mezera mezi stahováním jednotlivých úloh při importu (ať Hugging Face neomezí rychlost)
+const TASK_FETCH_DELAY_MS = 150;
 
 // Metadata, která se mají od Hugging Face vyžádat
 const EXPAND_FIELDS = [
@@ -344,11 +403,21 @@ function buildSortedListUrl(sortParam, limit, task, paging = {}, filters = {}) {
 }
 
 /** Načte surová data nejpopulárnějších modelů z Hugging Face (nejstaženější modely každé úlohy). */
-async function getModels({ tasks = DEFAULT_TASKS, limitPerTask = DEFAULT_MODELS_PER_TASK } = {}) {
-    // Úlohy se stahují souběžně, pořadí výsledků odpovídá pořadí úloh
-    const taskResults = await Promise.all(
-        tasks.map((task) => fetchListJson(buildListUrl(task, limitPerTask)))
-    );
+async function getModels({ tasks = ALL_TASKS, limitPerTask = DEFAULT_MODELS_PER_TASK } = {}) {
+    // Úlohy se stahují postupně s malou mezerou, aby Hugging Face neomezila rychlost (429)
+    // a import nezávisel na tom, jestli projde mnoho souběžných dotazů najednou. Selhání
+    // jedné úlohy nezastaví import ostatních.
+    const taskResults = [];
+
+    for (const task of tasks) {
+        try {
+            taskResults.push(await fetchListJson(buildListUrl(task, limitPerTask)));
+        } catch (error) {
+            console.error(`Modely úlohy „${task}“ se nepodařilo načíst: ${error.message}`);
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, TASK_FETCH_DELAY_MS));
+    }
 
     return taskResults.flat();
 }
@@ -411,7 +480,7 @@ async function getModelCard(modelId) {
 }
 
 module.exports = {
-    DEFAULT_TASKS,
+    ALL_TASKS,
     SORT_PARAMS,
     TAB_SORT_KEYS,
     PARAMETER_RANGES,

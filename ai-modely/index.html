@@ -10,6 +10,13 @@
         // Spustí načtení výchozího výpisu modelů ve stejnou chvíli, kdy se stahuje
         // aplikační kód, aby nový návštěvník viděl modely hned po spuštění Reactu.
         (function () {
+            // V lokálním vývoji (localhost) se přednačítá z nasazeného API, proto se tu
+            // přeskakuje - aplikace má brát data z lokálního backendu (VITE_API_URL).
+            var host = window.location.hostname;
+            if (host === "localhost" || host === "127.0.0.1") {
+                return;
+            }
+
             if (window.location.pathname !== "/" || window.location.search) {
                 return;
             }

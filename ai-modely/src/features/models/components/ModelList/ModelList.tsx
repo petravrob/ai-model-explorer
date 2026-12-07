@@ -1,10 +1,11 @@
 import "./ModelList.css";
 
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { translate } from "@/i18n/translate";
 
-import { ModelListProps } from "../../types";
+import { AIModel, ModelListProps } from "../../types";
 import { formatCount, formatDate, formatLanguages, formatParameters } from "../../utils/formatters";
 import { getModelCardPreview, getModelLicense, getModelProvider, getModelSummary, getModelTagList } from "../../utils/modelCard";
 import { ChipList, DetailItem, DOWNLOAD_ICON, LIKE_ICON, Stat } from "@/ui";
@@ -21,6 +22,57 @@ function SummaryPlaceholder() {
             {Array.from({ length: SUMMARY_PLACEHOLDER_LINES }, (_, index) => (
                 <span className="model-list__summary-line" key={index} />
             ))}
+        </p>
+    );
+}
+
+/** Jak dlouho se nejdřív ukazuje zpráva, než ji vystřídá blikající kostra. */
+const PENDING_MESSAGE_TO_SKELETON_MS = 1500;
+
+interface ModelCardSummaryProps {
+    model: AIModel;
+    // Popisek se teprve připravuje (je zařazený ke generování)
+    isPending: boolean;
+}
+
+/**
+ * Popisek karty. Když hotový text existuje, ukáže se hned. Když se teprve připravuje,
+ * ukáže se nejdřív zpráva "Popis se připravuje" a až po chvíli blikající kostra,
+ * aby měl uživatel pocit, že se něco děje.
+ */
+function ModelCardSummary({ model, isPending }: ModelCardSummaryProps) {
+    const hasDescription = Boolean(model.description?.trim());
+    const [showSkeleton, setShowSkeleton] = useState(false);
+
+    useEffect(() => {
+        // Hotový popisek nebo už skončené čekání kostru nepotřebuje
+        if (hasDescription || !isPending) {
+            setShowSkeleton(false);
+            return;
+        }
+
+        // Nejdřív zpráva, kostra se objeví až po chvíli
+        setShowSkeleton(false);
+        const timer = setTimeout(() => setShowSkeleton(true), PENDING_MESSAGE_TO_SKELETON_MS);
+
+        return () => clearTimeout(timer);
+    }, [hasDescription, isPending, model.modelId]);
+
+    if (hasDescription) {
+        return (
+            <p className="model-list__summary">
+                {getModelCardPreview(model)}
+            </p>
+        );
+    }
+
+    if (isPending && showSkeleton) {
+        return <SummaryPlaceholder />;
+    }
+
+    return (
+        <p className="model-list__summary model-list__summary--pending">
+            {translate("models:summary.pending")}
         </p>
     );
 }
@@ -73,13 +125,7 @@ function ModelList({ models, onModelClick, pendingDescriptionIds = [] }: ModelLi
                         </div>
 
                         <div className="model-list__body">
-                            {isSummaryPending ? (
-                                <SummaryPlaceholder />
-                            ) : (
-                                <p className="model-list__summary">
-                                    {preview}
-                                </p>
-                            )}
+                            <ModelCardSummary model={model} isPending={isSummaryPending} />
 
                             {chipTags.length > 0 && (
                                 <ChipList

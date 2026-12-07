@@ -5,7 +5,7 @@ const AIModel = require("../models/AIModel");
 const { DESCRIPTION_VERSION } = require("../services/descriptionService");
 const { enqueueJobs } = require("../services/generationQueue");
 const { PROMPT_VERSION } = require("../services/insightsService");
-const { DEFAULT_TASKS, getAuthorPageHtml, getModel, getModels } = require("../services/huggingFaceService");
+const { ALL_TASKS, getAuthorPageHtml, getModel, getModels } = require("../services/huggingFaceService");
 const { mapRawModels } = require("../services/modelMapper");
 
 /** Načte hodnoty volitelného opakovatelného argumentu (např. „--task=text-to-image“). */
@@ -86,7 +86,7 @@ async function collectModels(tasks, limitPerTask, singleIds) {
         }
     } else {
         rawModels.push(...await getModels({
-            tasks: tasks.length > 0 ? tasks : DEFAULT_TASKS,
+            tasks: tasks.length > 0 ? tasks : ALL_TASKS,
             limitPerTask,
         }));
     }
@@ -104,6 +104,10 @@ async function importModels() {
 
     const singleIds = getArgValues("id");
 
+    // Přeskočení stahování avatarů (rychlé naplnění DB, existující avatary zůstanou).
+    // Bere se i holý přepínač --skip-avatars (bez hodnoty).
+    const skipAvatars = process.argv.slice(2).includes("--skip-avatars");
+
     await connectDatabase();
 
     try {
@@ -111,27 +115,38 @@ async function importModels() {
 
         console.log(`K uložení je připraveno ${models.length} modelů.\n`);
 
-        // Načte avatar autora pro každý model (jeden autor se řeší jen jednou)
-        const authors = [...new Set(models.map((model) => model.author))];
-
-        console.log(`Načítání avatarů pro ${authors.length} autorů...\n`);
-
-        const avatars = await collectAuthorAvatars(authors);
-
         let withAvatarCount = 0;
 
         const importedAt = new Date();
 
-        for (const model of models) {
-            model.avatarUrl = avatars.get(model.author) ?? null;
-            model.statsUpdatedAt = importedAt;
+        if (skipAvatars) {
+            // Avatary se nestahují (rychlejší import). Existující avatar v DB zůstane,
+            // nové modely dostanou výchozí (null) - avatarUrl se do $set vůbec nedá.
+            models.forEach((model) => {
+                delete model.avatarUrl;
+                model.statsUpdatedAt = importedAt;
+            });
 
-            if (model.avatarUrl) {
-                withAvatarCount++;
+            console.log("Avatary se přeskakují (--skip-avatars).\n");
+        } else {
+            // Načte avatar autora pro každý model (jeden autor se řeší jen jednou)
+            const authors = [...new Set(models.map((model) => model.author))];
+
+            console.log(`Načítání avatarů pro ${authors.length} autorů...\n`);
+
+            const avatars = await collectAuthorAvatars(authors);
+
+            for (const model of models) {
+                model.avatarUrl = avatars.get(model.author) ?? null;
+                model.statsUpdatedAt = importedAt;
+
+                if (model.avatarUrl) {
+                    withAvatarCount++;
+                }
             }
-        }
 
-        console.log(`\nAvatary nalezeny pro ${withAvatarCount} z ${models.length} modelů.\n`);
+            console.log(`\nAvatary nalezeny pro ${withAvatarCount} z ${models.length} modelů.\n`);
+        }
 
         // Vygenerovaný obsah (popis a přehledy) se nepřepisuje, ukládají se jen data modelu
         const result = await AIModel.bulkWrite(

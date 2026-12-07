@@ -105,7 +105,6 @@
             "options": {
                 "text-to-video": "generování",
                 "image-to-video": "generování",
-                "video-text-to-text": "analýza",
                 "video-classification": "rozpoznávání",
                 "video-to-video": "úprava"
             },
@@ -282,7 +281,8 @@
         "createDescriptions": "Nepodařilo se vygenerovat popisky."
     },
     "summary": {
-        "fallback": "AI model dostupný prostřednictvím Hugging Face."
+        "fallback": "AI model dostupný prostřednictvím Hugging Face.",
+        "pending": "Popis se připravuje…"
     },
     "highlights": {
         "handlesOnly": "Zvládá {{modalities}}.",

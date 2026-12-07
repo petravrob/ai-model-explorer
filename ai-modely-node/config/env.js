@@ -116,6 +116,17 @@ const CONTENT_SCHEDULE_STARTUP_DELAY_MS = readBoundedInt(
 // 0 = hromadné doplňování se nezpracovává.
 const CONTENT_BULK_DAILY_LIMIT = readBoundedInt("CONTENT_BULK_DAILY_LIMIT", 150, 0, 100000);
 
+// Jak často běží automatické doplňování chybějících textů (v minutách).
+// Několikrát denně = např. 240 (každé 4 h). Výchozí 240.
+const CONTENT_SCHEDULE_INTERVAL_MINUTES = readBoundedInt("CONTENT_SCHEDULE_INTERVAL_MINUTES", 240, 15, 1440);
+
+// Automatický import modelů všech úloh, aby se katalog plnil i pro filtry, které zatím
+// nikdo neotevřel. Import běží nejvýš jednou za CONTENT_IMPORT_INTERVAL_MINUTES (výchozí 24 h)
+// a bez avatarů (rychle a bez zahlcení Hugging Face).
+const CONTENT_IMPORT_ENABLED = (process.env.CONTENT_IMPORT_ENABLED ?? "true").trim().toLowerCase() !== "false";
+const CONTENT_IMPORT_INTERVAL_MINUTES = readBoundedInt("CONTENT_IMPORT_INTERVAL_MINUTES", 1440, 60, 7 * 24 * 60);
+const CONTENT_IMPORT_PER_TASK = readBoundedInt("CONTENT_IMPORT_PER_TASK", 40, 1, 200);
+
 if (!JWT_SECRET) {
     throw new Error("JWT_SECRET is not defined.");
 }
@@ -140,4 +151,8 @@ module.exports = {
     CONTENT_SCHEDULE_MINUTE,
     CONTENT_SCHEDULE_STARTUP_DELAY_MS,
     CONTENT_BULK_DAILY_LIMIT,
+    CONTENT_SCHEDULE_INTERVAL_MINUTES,
+    CONTENT_IMPORT_ENABLED,
+    CONTENT_IMPORT_INTERVAL_MINUTES,
+    CONTENT_IMPORT_PER_TASK,
 };

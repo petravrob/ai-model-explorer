@@ -51,7 +51,6 @@ export const TASK_FILTER_OPTIONS = [
         children: [
             { value: "text-to-video", labelKey: "tasks.video.options.text-to-video" },
             { value: "image-to-video", labelKey: "tasks.video.options.image-to-video" },
-            { value: "video-text-to-text", labelKey: "tasks.video.options.video-text-to-text" },
             { value: "video-classification", labelKey: "tasks.video.options.video-classification" },
             { value: "video-to-video", labelKey: "tasks.video.options.video-to-video" },
         ],
